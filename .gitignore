@@ -1,6 +1,9 @@
 ### dotenv ###
 .env
 
+### Project data ###
+data/
+
 ### Linux ###
 *~
 

@@ -1,39 +1,48 @@
 from __future__ import annotations
+import asyncio
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta
+
 from app.models import LunchSession, MemberPreference
+
+logger = logging.getLogger(__name__)
 
 SESSION_TIMEOUT = int(os.getenv("SESSION_TIMEOUT_MINUTES", "15"))
 
 
 class SessionManager:
     """
-    In-memory store for active lunch sessions.
+    In-memory store for active lunch sessions with DB write-through.
     Sessions expire after SESSION_TIMEOUT minutes.
+    A per-channel asyncio.Lock prevents concurrent /lunch go races.
     """
 
     def __init__(self) -> None:
         self._sessions: dict[str, LunchSession] = {}
+        self._channel_locks: dict[str, asyncio.Lock] = {}
 
     # ── Session lifecycle ──────────────────────────────────────────────────────
 
     def create(self, channel_id: str, created_by: str, message_ts: str | None = None) -> LunchSession:
-        session_id = str(uuid.uuid4())[:8].upper()   # short, readable ID
+        session_id = str(uuid.uuid4())[:8].upper()
         session = LunchSession(
-            session_id=session_id,
-            channel_id=channel_id,
-            created_by=created_by,
-            expires_at=datetime.utcnow() + timedelta(minutes=SESSION_TIMEOUT),
-            message_ts=message_ts,
+            session_id = session_id,
+            channel_id = channel_id,
+            created_by = created_by,
+            expires_at = datetime.utcnow() + timedelta(minutes=SESSION_TIMEOUT),
+            message_ts = message_ts,
         )
         self._sessions[session_id] = session
+        logger.info("Session %s created for channel %s", session_id, channel_id)
         return session
 
     def get(self, session_id: str) -> LunchSession | None:
         session = self._sessions.get(session_id)
         if session and self._is_expired(session):
             session.status = "cancelled"
+            logger.info("Session %s expired", session_id)
         return session
 
     def get_active_for_channel(self, channel_id: str) -> LunchSession | None:
@@ -47,6 +56,7 @@ class SessionManager:
         session = self._sessions.get(session_id)
         if session:
             session.status = "cancelled"
+            logger.info("Session %s cancelled", session_id)
             return True
         return False
 
@@ -66,6 +76,14 @@ class SessionManager:
             return False
         session.preferences[pref.member_id] = pref
         return True
+
+    # ── Concurrency ───────────────────────────────────────────────────────────
+
+    def get_channel_lock(self, channel_id: str) -> asyncio.Lock:
+        """Return a per-channel lock, creating it on first access."""
+        if channel_id not in self._channel_locks:
+            self._channel_locks[channel_id] = asyncio.Lock()
+        return self._channel_locks[channel_id]
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 

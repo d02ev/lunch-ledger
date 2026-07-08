@@ -25,7 +25,7 @@ LunchLedger solves both — in Slack, where the conversation already happens.
 → Dietary restrictions, cuisine preference, budget, delivery vs dine-out
 
 /lunch go
-→ LangChain agent aggregates preferences
+→ LangGraph ReAct agent aggregates preferences
 → Routes to Food MCP (delivery) or Dineout MCP (dine-in) based on majority vote
 → Applies hard dietary constraints, scores cuisine preferences, enforces budget ceiling
 → Posts: restaurant pick + reasoning + per-person cost breakdown + Confirm button
@@ -53,7 +53,7 @@ Session Manager          SQLite Ledger
 Preference               Spend Reports
 Aggregator               + Budget Tracking
     │                         │
-LangChain Agent ──────────────┘
+LangGraph Agent ──────────────┘
   ┌──────┴──────┐
 Food MCP    Dineout MCP     GitHub Models
 (delivery)  (dine-in)       gpt-4o-mini
@@ -97,7 +97,7 @@ uv is the package and environment manager for this project. It replaces pip and 
 1. Go to [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From scratch**
 2. Under **Socket Mode** → Enable → Generate an App-Level Token (`xapp-...`) with `connections:write` scope
 3. Under **OAuth & Permissions** → Add Bot Token Scopes:
-   `commands`, `chat:write`, `chat:write.public`, `channels:read`, `groups:read`, `im:write`
+   `commands`, `chat:write`, `chat:write.public`, `channels:read`, `groups:read`, `im:write`, `views:open`
 4. Under **Slash Commands** → Add `/lunch`
 5. Under **Interactivity & Shortcuts** → Enable (required for modals and buttons)
 6. Install to workspace → copy Bot Token (`xoxb-...`)
@@ -184,12 +184,14 @@ GET http://localhost:8000/health
 ```json
 {
   "status": "ok",
-  "service": "LunchLedger",
+  "db": true,
+  "slack_socket": true,
   "swiggy_authenticated": true,
   "swiggy_token_expires_in_seconds": 431820
 }
 ```
 
+`status` is `"ok"` when both `db` and `slack_socket` are `true`; `"degraded"` (HTTP 503) otherwise.
 Use this to confirm the Swiggy token is valid before running a session.
 
 ---
@@ -227,6 +229,7 @@ Use this to confirm the Swiggy token is valid before running a session.
 | `DEFAULT_MONTHLY_BUDGET` | `15000` | Default team budget in ₹ |
 | `DEFAULT_LAT` | `12.9716` | Restaurant search latitude (Bangalore) |
 | `DEFAULT_LNG` | `77.5946` | Restaurant search longitude (Bangalore) |
+| `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
 ---
 
@@ -254,12 +257,13 @@ Use this to confirm the Swiggy token is valid before running a session.
 | API Framework | FastAPI + Uvicorn |
 | Slack Integration | Slack Bolt for Python (Socket Mode) |
 | MCP Auth | OAuth 2.1 + PKCE (Swiggy) |
-| Agent Orchestration | LangChain (ReAct) |
+| Agent Orchestration | LangGraph (ReAct) |
 | LLM | `gpt-4o-mini` via [GitHub Models](https://github.com/marketplace/models) |
 | MCP Servers | Swiggy Food MCP + Dineout MCP |
 | Database | SQLite via aiosqlite + SQLAlchemy async ORM |
 | Data Validation | Pydantic v2 |
 | HTTP Client | httpx (async) |
+| Retry | tenacity (exponential backoff) |
 | Containerisation | Docker + Docker Compose (uv base image) |
 
 ---
@@ -272,26 +276,36 @@ lunchleger/
 ├── pyproject.toml                    # uv project manifest + all dependencies
 ├── .python-version                   # pins Python 3.12
 ├── Dockerfile                        # ghcr.io/astral-sh/uv base image
-├── docker-compose.yml                # one-command run with SQLite volume
+├── docker-compose.yml                # one-command run with SQLite volume + healthcheck
 ├── .env.example                      # all env vars with descriptions
-└── app/
-    ├── auth/
-    │   └── swiggy_auth.py            # OAuth 2.1 + PKCE flow, token storage + lifecycle
-    ├── models/
-    │   └── schemas.py                # Pydantic v2 models: preferences, sessions, orders, spend
-    ├── core/
-    │   ├── session_manager.py        # In-memory session lifecycle + auto-expiry
-    │   └── preference_aggregator.py  # Constraint satisfaction + cuisine scoring
-    ├── db/
-    │   ├── database.py               # SQLAlchemy async engine + ORM table definitions
-    │   └── ledger.py                 # Repository: save orders, read spend summaries
-    ├── agent/
-    │   ├── swiggy_client.py          # Async MCP tool wrappers — reads token from swiggy_auth
-    │   ├── lunch_agent.py            # LangChain ReAct agent + multi-MCP routing
-    │   └── insights.py               # gpt-4o-mini spend insight generator (GitHub Models)
-    └── bot/
-        ├── handlers.py               # All slash commands + Slack interaction handlers
-        └── blocks.py                 # Block Kit message and modal builders
+├── app/
+│   ├── logging_config.py             # configure_logging() — called once at startup
+│   ├── auth/
+│   │   └── swiggy_auth.py            # OAuth 2.1 + PKCE flow, token storage + lifecycle
+│   ├── models/
+│   │   └── schemas.py                # Pydantic v2 models: preferences, sessions, orders, spend
+│   ├── core/
+│   │   ├── session_manager.py        # In-memory sessions + per-channel Lock + DB write-through
+│   │   └── preference_aggregator.py  # Constraint satisfaction + cuisine scoring
+│   ├── db/
+│   │   ├── database.py               # SQLAlchemy async engine + ORM table definitions
+│   │   └── ledger.py                 # Repository: sessions, orders, spend summaries, budgets
+│   ├── agent/
+│   │   ├── swiggy_client.py          # Async MCP tool wrappers — reads token from swiggy_auth
+│   │   ├── lunch_agent.py            # LangGraph ReAct agent + multi-MCP routing
+│   │   └── insights.py               # gpt-4o-mini spend insight generator (GitHub Models)
+│   └── bot/
+│       ├── handlers.py               # All slash commands + Slack interaction handlers
+│       └── blocks.py                 # Block Kit message and modal builders
+├── tests/
+│   ├── conftest.py                   # Shared fixtures (in-memory DB, sample preferences)
+│   ├── test_preference_aggregator.py
+│   ├── test_session_manager.py
+│   ├── test_agent_parser.py
+│   └── test_ledger.py
+└── docs/
+    ├── ARCHITECTURE.md               # System design, data flows, key decisions
+    └── TECHNICAL.md                  # API reference, models, dev setup, tooling
 ```
 
 ---

@@ -1,7 +1,13 @@
 from __future__ import annotations
+import logging
 import os
+
 from openai import AsyncOpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential
+
 from app.models import SpendSummary
+
+logger = logging.getLogger(__name__)
 
 _client = AsyncOpenAI(
     base_url="https://models.inference.ai.azure.com",
@@ -9,10 +15,12 @@ _client = AsyncOpenAI(
 )
 
 
+@retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
 async def generate_insight(summary: SpendSummary) -> str:
     """
     Uses gpt-4o-mini via GitHub Models to generate a 2-3 sentence
     spend insight based on the team's food spend data.
+    Retries up to 3 times with exponential backoff on rate-limit errors.
     """
     budget_status = (
         "on track"       if summary.total_spend <= summary.budget * 0.8

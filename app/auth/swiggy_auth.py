@@ -76,6 +76,10 @@ class SwiggyAuthManager:
         Generate a fresh PKCE verifier + challenge, store the verifier in memory,
         and return the full /auth/authorize URL to redirect the user to.
         """
+        if not CLIENT_ID:
+            raise ValueError(
+                "SWIGGY_CLIENT_ID is not set. Add it to your .env file."
+            )
         verifier, challenge = self._pkce_pair()
         state = secrets.token_urlsafe(16)
 
