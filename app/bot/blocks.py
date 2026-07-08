@@ -12,9 +12,6 @@ HELP_TEXT = """
 • `/lunch insights` — AI-generated spend patterns
 """.strip()
 
-
-# ── Session Open Message ───────────────────────────────────────────────────────
-
 def session_open(session: LunchSession) -> list[dict]:
     joined = list(session.preferences.values())
     joined_text = (
@@ -64,9 +61,6 @@ def session_open(session: LunchSession) -> list[dict]:
             ],
         },
     ]
-
-
-# ── Preference Modal ───────────────────────────────────────────────────────────
 
 def preference_modal(session_id: str) -> dict:
     return {
@@ -147,9 +141,6 @@ def preference_modal(session_id: str) -> dict:
         ],
     }
 
-
-# ── Order Result Message ───────────────────────────────────────────────────────
-
 def order_result(order: PlacedOrder, agg: AggregatedPreference) -> list[dict]:
     mode_emoji = "🛵" if order.mode == "delivery" else "🍽️"
     mode_label = "Delivery" if order.mode == "delivery" else "Dine-out"
@@ -221,9 +212,6 @@ def order_result(order: PlacedOrder, agg: AggregatedPreference) -> list[dict]:
             ],
         },
     ]
-
-
-# ── Spend Report Message ───────────────────────────────────────────────────────
 
 def spend_report(summary: SpendSummary) -> list[dict]:
     period_label = summary.period.capitalize()

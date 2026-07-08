@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os
+from pathlib import Path
 from datetime import datetime
 from sqlalchemy import (
     Column, String, Integer, DateTime, Text
@@ -10,7 +11,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./data/lunchleger.db")
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DB_PATH = BASE_DIR / "data" / "lunchleger.db"
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{DEFAULT_DB_PATH}")
 
 engine = create_async_engine(DATABASE_URL, echo=False)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)

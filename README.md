@@ -46,25 +46,32 @@ LunchLedger solves both — in Slack, where the conversation already happens.
 Slack (Bolt + Socket Mode)
          │
     FastAPI app
-    ┌────┴────────────┐
-Session Manager    SQLite Ledger
-(in-memory)        (aiosqlite)
-    │                   │
-Preference          Spend Reports
-Aggregator          + Budget Tracking
-    │                   │
-LangChain Agent ────────┘
+    ┌────┴────────────────────┐
+Session Manager          SQLite Ledger
+(in-memory)              (aiosqlite)
+    │                         │
+Preference               Spend Reports
+Aggregator               + Budget Tracking
+    │                         │
+LangChain Agent ──────────────┘
   ┌──────┴──────┐
 Food MCP    Dineout MCP     GitHub Models
 (delivery)  (dine-in)       gpt-4o-mini
                             (agent + insights)
+         │
+    Swiggy Auth
+  OAuth 2.1 + PKCE
+  (token persisted
+   to disk)
 ```
 
 ### Key Design Decisions
 
 | Decision | Rationale |
 |---|---|
-| Socket Mode (no ngrok) | Zero infrastructure overhead — no redirect URIs, no public URL needed |
+| Socket Mode | Zero infrastructure overhead — no public URL, no inbound webhook needed |
+| OAuth 2.1 + PKCE | Swiggy MCP requirement; token persisted to disk, survives restarts |
+| Token stored to disk | 5-day lifetime — persists across `uv run` and Docker restarts |
 | SQLite + aiosqlite | No DB server needed; persists across restarts via Docker volume |
 | uv | Fast, deterministic installs; single tool for env + package management |
 | GitHub Models (free tier) | Single `GITHUB_TOKEN` covers all LLM calls — agent and insights |
@@ -72,7 +79,6 @@ Food MCP    Dineout MCP     GitHub Models
 | Dietary = hard constraint | Union of all restrictions — any violation disqualifies a restaurant |
 | Budget = median | Protects against outliers pulling the ceiling too high or low |
 | Mode = majority vote | Democratic; agent explains the tiebreak in its reasoning |
-| Insights via LLM | Natural language > charts for a Slack-native experience |
 
 ---
 
@@ -89,57 +95,112 @@ uv is the package and environment manager for this project. It replaces pip and 
 ### 2. Create a Slack App
 
 1. Go to [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From scratch**
-2. Under **Socket Mode** → Enable Socket Mode → Generate an App-Level Token (`xapp-...`) with `connections:write` scope
+2. Under **Socket Mode** → Enable → Generate an App-Level Token (`xapp-...`) with `connections:write` scope
 3. Under **OAuth & Permissions** → Add Bot Token Scopes:
-   - `commands`, `chat:write`, `chat:write.public`, `im:write`, `channels:read`
+   `commands`, `chat:write`, `chat:write.public`, `channels:read`, `groups:read`, `im:write`
 4. Under **Slash Commands** → Add `/lunch`
 5. Under **Interactivity & Shortcuts** → Enable (required for modals and buttons)
 6. Install to workspace → copy Bot Token (`xoxb-...`)
+7. Invite the bot to your channel: `/invite @LunchLedger`
 
-> No redirect URIs are required. Socket Mode uses an outbound WebSocket connection
-> from your server to Slack — no inbound HTTP endpoint is ever registered.
+> **No redirect URI needed for Slack.** Socket Mode uses an outbound WebSocket —
+> your server connects to Slack, not the other way around.
 
-### 3. Get a GitHub Token
+### 3. Apply for Swiggy MCP Access
+
+Apply at [mcp.swiggy.com/builders/access](https://mcp.swiggy.com/builders/access/) with:
+
+| Field | Value |
+|---|---|
+| Redirect URI | `http://localhost:8000/auth/swiggy/callback` |
+| Scopes | `mcp:tools` |
+| Servers | Food, Dineout |
+| Use case | Slack bot for team lunch coordination + spend tracking |
+
+Swiggy will issue a `client_id` once approved.
+
+### 4. Get a GitHub Token
 
 Go to [github.com/settings/tokens](https://github.com/settings/tokens) → Generate a classic token.
 No special scopes needed — GitHub Models only requires a valid token.
 
-This single token covers **all LLM calls** in the project (agent orchestration + spend insights).
+This single token covers **all LLM calls** (agent orchestration + spend insights).
 
-### 4. Configure environment
+### 5. Configure environment
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in the four required variables:
+Fill in the required variables:
 
 ```bash
 SLACK_BOT_TOKEN=xoxb-...
 SLACK_APP_TOKEN=xapp-...
-SWIGGY_API_KEY=...
+SWIGGY_CLIENT_ID=...               # from Swiggy access approval
+SWIGGY_REDIRECT_URI=http://localhost:8000/auth/swiggy/callback
 GITHUB_TOKEN=ghp_...
 ```
 
 Everything else has a working default and can be left as-is for the demo.
 
-### 5. Run
+### 6. Run
 
 ```bash
-# Option A — Docker (recommended for demo)
-docker compose up --build
-
-# Option B — Local with uv
-uv sync                           # creates .venv + installs all deps
+# Option A — Local with uv (recommended during development)
+uv sync
 uv run uvicorn main:api --reload
+
+# Option B — Docker
+docker compose up --build
 ```
 
-### Health check
+### 7. Authenticate with Swiggy MCP (one-time)
+
+On first run you'll see:
+
+```
+⚠️  Swiggy MCP not authenticated — visit http://localhost:8000/auth/swiggy/start
+```
+
+Open that URL in a browser → log in with your Swiggy phone number + OTP →
+browser returns to a confirmation page. The token is stored to `./data/swiggy_token.json`
+and lasts **5 days**. On the next restart the server loads it automatically:
+
+```
+✅ Swiggy MCP authenticated — token expires in 119.8h
+```
+
+When it expires, repeat this step.
+
+---
+
+## Health Check
 
 ```
 GET http://localhost:8000/health
-→ {"status": "ok", "service": "LunchLedger"}
 ```
+
+```json
+{
+  "status": "ok",
+  "service": "LunchLedger",
+  "swiggy_authenticated": true,
+  "swiggy_token_expires_in_seconds": 431820
+}
+```
+
+Use this to confirm the Swiggy token is valid before running a session.
+
+---
+
+## Auth Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/auth/swiggy/start` | `GET` | Opens Swiggy consent UI (phone + OTP) |
+| `/auth/swiggy/callback` | `GET` | Receives code, exchanges for token, confirms in browser |
+| `/auth/swiggy/logout` | `POST` | Revokes token server-side + clears local file |
 
 ---
 
@@ -151,14 +212,16 @@ GET http://localhost:8000/health
 |---|---|
 | `SLACK_BOT_TOKEN` | Slack App → OAuth & Permissions → Bot User OAuth Token (`xoxb-...`) |
 | `SLACK_APP_TOKEN` | Slack App → Basic Information → App-Level Tokens (`xapp-...`) |
-| `SWIGGY_API_KEY` | Swiggy MCP Builders Club dashboard |
+| `SWIGGY_CLIENT_ID` | Issued by Swiggy after access approval |
+| `SWIGGY_REDIRECT_URI` | `http://localhost:8000/auth/swiggy/callback` (must match registered value) |
 | `GITHUB_TOKEN` | [github.com/settings/tokens](https://github.com/settings/tokens) |
 
 ### Optional (have sensible defaults)
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SWIGGY_MCP_URL` | `https://mcp.swiggy.com/sse` | Override if Swiggy changes the endpoint |
+| `SWIGGY_MCP_URL` | `https://mcp.swiggy.com` | Override if Swiggy changes their base URL |
+| `SWIGGY_TOKEN_PATH` | `./data/swiggy_token.json` | Where the OAuth token is persisted |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./data/lunchleger.db` | SQLite file path |
 | `SESSION_TIMEOUT_MINUTES` | `15` | How long a session waits for preferences |
 | `DEFAULT_MONTHLY_BUDGET` | `15000` | Default team budget in ₹ |
@@ -167,7 +230,7 @@ GET http://localhost:8000/health
 
 ---
 
-## Commands Reference
+## Slash Commands
 
 | Command | Description |
 |---|---|
@@ -190,6 +253,7 @@ GET http://localhost:8000/health
 | Package / Env Manager | [uv](https://docs.astral.sh/uv/) |
 | API Framework | FastAPI + Uvicorn |
 | Slack Integration | Slack Bolt for Python (Socket Mode) |
+| MCP Auth | OAuth 2.1 + PKCE (Swiggy) |
 | Agent Orchestration | LangChain (ReAct) |
 | LLM | `gpt-4o-mini` via [GitHub Models](https://github.com/marketplace/models) |
 | MCP Servers | Swiggy Food MCP + Dineout MCP |
@@ -204,13 +268,15 @@ GET http://localhost:8000/health
 
 ```
 lunchleger/
-├── main.py                           # FastAPI entrypoint + Socket Mode lifespan startup
+├── main.py                           # FastAPI entrypoint + auth routes + Socket Mode startup
 ├── pyproject.toml                    # uv project manifest + all dependencies
 ├── .python-version                   # pins Python 3.12
 ├── Dockerfile                        # ghcr.io/astral-sh/uv base image
 ├── docker-compose.yml                # one-command run with SQLite volume
 ├── .env.example                      # all env vars with descriptions
 └── app/
+    ├── auth/
+    │   └── swiggy_auth.py            # OAuth 2.1 + PKCE flow, token storage + lifecycle
     ├── models/
     │   └── schemas.py                # Pydantic v2 models: preferences, sessions, orders, spend
     ├── core/
@@ -220,7 +286,7 @@ lunchleger/
     │   ├── database.py               # SQLAlchemy async engine + ORM table definitions
     │   └── ledger.py                 # Repository: save orders, read spend summaries
     ├── agent/
-    │   ├── swiggy_client.py          # Async HTTP wrappers for Food + Dineout MCP tools
+    │   ├── swiggy_client.py          # Async MCP tool wrappers — reads token from swiggy_auth
     │   ├── lunch_agent.py            # LangChain ReAct agent + multi-MCP routing
     │   └── insights.py               # gpt-4o-mini spend insight generator (GitHub Models)
     └── bot/

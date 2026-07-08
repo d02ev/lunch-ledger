@@ -16,9 +16,6 @@ SLACK_APP_TOKEN = os.getenv("SLACK_APP_TOKEN")
 app = AsyncApp(token=SLACK_BOT_TOKEN)
 handler = AsyncSlackRequestHandler(app)
 
-
-# ── /lunch start ───────────────────────────────────────────────────────────────
-
 @app.command("/lunch")
 async def handle_lunch_command(ack, command, client, say):
     await ack()
@@ -42,7 +39,6 @@ async def handle_lunch_command(ack, command, client, say):
             blocks=blocks.session_open(session),
             text=f"🍽️ Lunch session `{session.session_id}` is open!",
         )
-        # Store message_ts so we can update it later
         session.message_ts = msg["ts"]
 
     elif subcommand == "go":
@@ -83,7 +79,6 @@ async def handle_lunch_command(ack, command, client, say):
         )
 
     elif subcommand == "budget":
-        # /lunch budget set 15000
         if len(args) >= 3 and args[1] == "set":
             try:
                 amount = int(args[2])
@@ -105,8 +100,6 @@ async def handle_lunch_command(ack, command, client, say):
         await say(blocks.HELP_TEXT)
 
 
-# ── Join button → open preferences modal ──────────────────────────────────────
-
 @app.action("join_session")
 async def handle_join(ack, body, client):
     await ack()
@@ -116,8 +109,6 @@ async def handle_join(ack, body, client):
         view=blocks.preference_modal(session_id),
     )
 
-
-# ── Preference modal submission ────────────────────────────────────────────────
 
 @app.view("submit_preferences")
 async def handle_preference_submission(ack, body, client):
@@ -144,7 +135,6 @@ async def handle_preference_submission(ack, body, client):
     if not success:
         return  # session expired or closed
 
-    # Update the session message to reflect new join count
     session = session_manager.get(meta)
     if session and session.message_ts:
         await client.chat_update(
@@ -159,9 +149,6 @@ async def handle_preference_submission(ack, body, client):
         user=user["id"],
         text=f"✅ Got your preferences! Waiting for others or use `/lunch go` to proceed.",
     )
-
-
-# ── Confirm & Order button ─────────────────────────────────────────────────────
 
 @app.action("confirm_order")
 async def handle_confirm_order(ack, body, client, say):
@@ -180,8 +167,6 @@ async def handle_see_alternatives(ack, body, say):
     await ack()
     await say("🔄 Re-running agent for alternatives... _(coming in v2)_")
 
-
-# ── Internal: process session ─────────────────────────────────────────────────
 
 async def _process_session(channel_id: str, client, say) -> None:
     session = session_manager.get_active_for_channel(channel_id)
