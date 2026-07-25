@@ -22,6 +22,7 @@ REDIRECT_URI     = os.getenv("SWIGGY_REDIRECT_URI", "http://localhost:8000/auth/
 TOKEN_PATH       = Path(os.getenv("SWIGGY_TOKEN_PATH", "./data/swiggy_token.json"))
 SCOPE            = "mcp:tools"
 TOKEN_EXPIRY_BUFFER_SECS = 60   # treat token as expired this many seconds early
+SWIGGY_MOCK      = os.getenv("SWIGGY_MOCK", "false").lower() in ("true", "1", "yes")
 
 
 class AuthRequiredError(Exception):
@@ -157,6 +158,8 @@ class SwiggyAuthManager:
         Return a valid Bearer token string.
         Raises AuthRequiredError if no token exists or it has expired.
         """
+        if SWIGGY_MOCK:
+            return "mock_token_for_demo"
         token = self._token
         if token is None:
             raise AuthRequiredError(
@@ -181,6 +184,8 @@ class SwiggyAuthManager:
 
     def token_expires_in(self) -> int:
         """Returns seconds until token expiry, or 0 if expired/absent."""
+        if SWIGGY_MOCK:
+            return 86400 * 5  # 5 days
         if not self._token:
             return 0
         remaining = self._token.expires_at - time.time()

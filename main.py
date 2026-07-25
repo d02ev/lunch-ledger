@@ -11,6 +11,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from sqlalchemy import text
 
 from app.auth import AuthRequiredError, swiggy_auth
+from app.auth.swiggy_auth import SWIGGY_MOCK
 from app.bot.handlers import app as slack_app, handler
 from app.core.session_manager import session_manager
 from app.db import init_db
@@ -48,7 +49,9 @@ async def lifespan(api: FastAPI):
     _socket_task = asyncio.create_task(socket_handler.start_async())
     logger.info("Slack Socket Mode connected")
 
-    if swiggy_auth.is_authenticated():
+    if SWIGGY_MOCK:
+        logger.info("Running in MOCK mode — Swiggy MCP calls return fake data")
+    elif swiggy_auth.is_authenticated():
         hrs = swiggy_auth.token_expires_in() / 3600
         logger.info("Swiggy MCP authenticated — token expires in %.1fh", hrs)
     else:
